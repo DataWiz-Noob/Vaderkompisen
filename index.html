@@ -4,7 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#eaf3ff">
-  <title>Väderkompisen – Stockholm</title>
+  <!-- iOS webbapp-inställningar och ikon -->
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Väderkompisen">
+  <link id="apple-touch-icon" rel="apple-touch-icon">
+  <title>Väderkompisen</title>
   <style>
     :root {
       color-scheme: light;
@@ -62,7 +67,7 @@
 <body>
   <main>
     <div class="eyebrow">Väderkompisen</div>
-    <h1>Stockholm</h1>
+    <h1 id="city-name">Hämtar plats …</h1>
     <p class="updated" id="updated">Hämtar vädret …</p>
 
     <section class="temperatures" aria-label="Temperaturer">
@@ -90,12 +95,35 @@
   </main>
 
   <script>
-    // Stockholms koordinater. Väder hämtas från Open-Meteo – ingen API-nyckel behövs.
-    const API_URL =
-      "https://api.open-meteo.com/v1/forecast" +
-      "?latitude=59.3293&longitude=18.0686" +
-      "&current=temperature_2m,apparent_temperature,precipitation,rain,snowfall,weather_code" +
-      "&temperature_unit=celsius&timezone=Europe%2FStockholm";
+    // Skapar en 180x180 PNG-ikon för iOS hemskärm (grön ring mot gul bakgrund)
+    function createIosIcon() {
+      const size = 180;
+      const canvas = document.createElement("canvas");
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext("2d");
+
+      // Gul bakgrund
+      ctx.fillStyle = "#FFD60A";
+      ctx.fillRect(0, 0, size, size);
+
+      // Rund grön ring
+      ctx.beginPath();
+      ctx.arc(size / 2, size / 2, 52, 0, Math.PI * 2);
+      ctx.strokeStyle = "#1E9E4A";
+      ctx.lineWidth = 22;
+      ctx.stroke();
+
+      document.getElementById("apple-touch-icon").href = canvas.toDataURL("image/png");
+    }
+
+    createIosIcon();
+
+    const FALLBACK_LOCATION = {
+      latitude: 59.3293,
+      longitude: 18.0686,
+      city: "Stockholm"
+    };
 
     const weatherDescriptions = {
       0: "Klart",
@@ -140,8 +168,6 @@
 
     function getClothingAdvice(temperature, feelsLike, current) {
       const advice = [];
-      // Använd den lägsta av faktisk temperatur och upplevd temperatur
-      // så att klädtipsen tar hänsyn till exempelvis blåst och kyla.
       const temp = Math.min(temperature, feelsLike);
 
       if (temp <= -5) {
@@ -175,14 +201,66 @@
       return advice;
     }
 
+    // Hämtar webbläsarens position med fallback till Stockholm
+    function getBrowserCoordinates() {
+      return new Promise((resolve) => {
+        if (!("geolocation" in navigator)) {
+          resolve({ ...FALLBACK_LOCATION, isFallback: true });
+          return;
+        }
+
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            resolve({
+              latitude: pos.coords.latitude,
+              longitude: pos.coords.longitude,
+              isFallback: false
+            });
+          },
+          () => {
+            resolve({ ...FALLBACK_LOCATION, isFallback: true });
+          },
+          { timeout: 8000, maximumAge: 5 * 60 * 1000 }
+        );
+      });
+    }
+
+    // Slår upp närmaste stad utifrån koordinater
+    async function getNearestCity(lat, lon) {
+      try {
+        const url = `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lon}&localityLanguage=sv`;
+        const response = await fetch(url);
+        if (!response.ok) return "Din plats";
+        const data = await response.json();
+        return data.city || data.locality || data.principalSubdivision || "Din plats";
+      } catch {
+        return "Din plats";
+      }
+    }
+
     async function loadWeather() {
       const status = document.getElementById("status");
       const button = document.getElementById("refresh");
+      const cityHeading = document.getElementById("city-name");
       button.disabled = true;
-      status.textContent = "Hämtar senaste vädret …";
+      status.textContent = "Hämtar plats och senaste vädret …";
 
       try {
-        const response = await fetch(API_URL);
+        const coords = await getBrowserCoordinates();
+        const city = coords.isFallback
+          ? FALLBACK_LOCATION.city
+          : await getNearestCity(coords.latitude, coords.longitude);
+
+        cityHeading.textContent = city;
+        document.title = `Väderkompisen – ${city}`;
+
+        const apiUrl =
+          `https://api.open-meteo.com/v1/forecast` +
+          `?latitude=${coords.latitude}&longitude=${coords.longitude}` +
+          `&current=temperature_2m,apparent_temperature,precipitation,rain,snowfall,weather_code` +
+          `&temperature_unit=celsius&timezone=auto`;
+
+        const response = await fetch(apiUrl);
         if (!response.ok) throw new Error("Väderdata kunde inte hämtas.");
         const data = await response.json();
         const current = data.current;
@@ -206,7 +284,9 @@
           addTip(list, emoji, tip)
         );
 
-        status.textContent = "Visar vädret i Stockholm just nu.";
+        status.textContent = coords.isFallback
+          ? "Kunde inte hämta din plats – visar vädret i Stockholm."
+          : `Visar vädret i ${city} just nu.`;
       } catch (error) {
         status.textContent = "Kunde inte hämta vädret. Kontrollera internet och försök igen.";
         document.getElementById("weather-description").textContent = "Vädret är tillfälligt otillgängligt.";
